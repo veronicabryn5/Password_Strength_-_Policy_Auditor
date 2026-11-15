@@ -133,10 +133,6 @@ def report_entropy(entropy_bits, estimate_type):
     print(
         f"Entropy estimate ({estimate_type}): {entropy_bits:.1f} bits"
     )
-    if entropy_bits >= TARGET_ENTROPY_BITS:
-        print(f"Strength estimate: Meets the {TARGET_ENTROPY_BITS}-bit target")
-    else:
-        print(f"Strength estimate: Below the {TARGET_ENTROPY_BITS}-bit target")
     if estimate_type == "character-set estimate":
         print(
             "Note: This estimate does not account for predictable patterns "
@@ -185,3 +181,9 @@ if any(char.isdigit() for char in password):
     print("✅ Contains number")
 else:
     print("❌ Missing number")
+
+# Entropy Strength Check
+if entropy_bits >= TARGET_ENTROPY_BITS:
+    print(f"✅ Strength requirement met ({TARGET_ENTROPY_BITS}-bit entropy target)")
+else:
+    print(f"❌ Strength below target ({TARGET_ENTROPY_BITS} bits)")
