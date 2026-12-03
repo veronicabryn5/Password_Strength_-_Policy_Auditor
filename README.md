@@ -6,13 +6,22 @@ Run `python password_auditor.py` to open the Password Auditor window. Choose the
 strongest generated password, a memorable password, or enter your own. The strongest
 option uses two words with random characters inserted and a 16-character suffix,
 targeting 140 bits of entropy. Non-empty passwords below 80 bits offer an enhancement
-that preserves 75% of the password and adds random characters until the estimate
-reaches at least 80 bits (and 30% higher when that requires more). The memorable
-option offers more-memorable, balanced, and less-memorable styles. Each uses two
-capitalized words, two symbols, and between one and three number-for-letter
-substitutions, with a length between 13 and 18 characters. Strength estimates vary by
-style; the bar uses a 65-bit target, though estimates may fall short. Results show the
-entropy estimate and which password checks pass.
+that keeps the original characters except for at most one substitution, and inserts
+no more than two random characters per enhancement. It aims for at least 80 bits (or
+30% more when that requires more); if the two-character limit prevents that, it reports
+the achieved estimate, and it can be run again if the result remains below 80 bits.
+The memorable option offers more-memorable, balanced, and less-memorable styles. Each
+uses two capitalized words, two symbols, and between one and three number-for-letter
+substitutions, with a length between 15 and 20 characters. Lengths are randomized
+without repeats until all six lengths have been used. Strength estimates vary by style;
+the bar uses a 65-bit target, though estimates may fall short. Results show the entropy
+estimate and which password checks pass.
+
+The GUI's separate sample-chart window generates 1,000,000 passwords for each
+generated option and shows mean estimated entropy, the observed range, and policy-check
+pass rates, with progress reporting and cancellation by closing the window. This
+analysis is local only: it does not contact a breach-checking website or verify
+passwords against a breach database.
 
 The auditor estimates entered-password entropy using
 `password length × log2(character pool size)`. For generated passwords, it reports

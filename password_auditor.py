@@ -1,7 +1,10 @@
 import math
+import queue
 import secrets
 import string
+import threading
 import tkinter as tk
+from concurrent.futures import ThreadPoolExecutor
 from tkinter import ttk
 
 ENHANCEMENT_FACTOR = 1.3
@@ -70,14 +73,21 @@ MEMORABLE_PROFILES = (
     ("Balanced (2 digits)", 2, "!@#$%"),
     ("Less memorable (3 digits)", 3, MEMORABLE_SYMBOLS),
 )
-MEMORABLE_MIN_PASSWORD_LENGTH = 13
-MEMORABLE_MAX_PASSWORD_LENGTH = 18
+MEMORABLE_MIN_PASSWORD_LENGTH = 15
+MEMORABLE_MAX_PASSWORD_LENGTH = 20
+MEMORABLE_PASSWORD_LENGTHS = tuple(
+    range(MEMORABLE_MIN_PASSWORD_LENGTH, MEMORABLE_MAX_PASSWORD_LENGTH + 1)
+)
+SAMPLE_ANALYSIS_COUNT = 1_000_000
 MEMORABLE_MIN_WORD_LENGTH = 5
 MEMORABLE_MAX_WORD_LENGTH = (
     MEMORABLE_MAX_PASSWORD_LENGTH - MEMORABLE_SYMBOL_COUNT
 ) // GENERATED_WORD_COUNT
 MEMORABLE_MIN_WORD_PAIR_LENGTH = (
     MEMORABLE_MIN_PASSWORD_LENGTH - MEMORABLE_SYMBOL_COUNT
+)
+MEMORABLE_MAX_WORD_PAIR_LENGTH = (
+    MEMORABLE_MAX_PASSWORD_LENGTH - MEMORABLE_SYMBOL_COUNT
 )
 MEMORABLE_WORDS = tuple(
     word for word in WORDS
@@ -89,8 +99,49 @@ MEMORABLE_WORD_PAIRS = tuple(
     for first_word in MEMORABLE_WORDS
     for second_word in MEMORABLE_WORDS
     if first_word != second_word
-    and len(first_word) + len(second_word) >= MEMORABLE_MIN_WORD_PAIR_LENGTH
+    and MEMORABLE_MIN_WORD_PAIR_LENGTH
+    <= len(first_word) + len(second_word)
+    <= MEMORABLE_MAX_WORD_PAIR_LENGTH
 )
+MEMORABLE_MAX_AVAILABLE_WORD_PAIR_LENGTH = max(
+    sum(map(len, pair))
+    for pair in MEMORABLE_WORD_PAIRS
+)
+MEMORABLE_WORD_PAIRS_BY_LENGTH = {
+    password_length: tuple(
+        pair
+        for pair in MEMORABLE_WORD_PAIRS
+        if sum(map(len, pair))
+        == min(
+            password_length - MEMORABLE_SYMBOL_COUNT,
+            MEMORABLE_MAX_AVAILABLE_WORD_PAIR_LENGTH,
+        )
+    )
+    for password_length in MEMORABLE_PASSWORD_LENGTHS
+}
+_memorable_length_bag = []
+_last_memorable_password_length = None
+
+
+def take_next_non_repeating_length(length_bag, previous_length=None):
+    if not length_bag:
+        length_bag.extend(MEMORABLE_PASSWORD_LENGTHS)
+        randomizer = secrets.SystemRandom()
+        randomizer.shuffle(length_bag)
+        if length_bag[-1] == previous_length:
+            length_bag[0], length_bag[-1] = length_bag[-1], length_bag[0]
+    return length_bag.pop()
+
+
+def next_memorable_password_length():
+    """Choose a shuffled length, avoiding repeats until every length was used."""
+    global _last_memorable_password_length
+
+    _last_memorable_password_length = take_next_non_repeating_length(
+        _memorable_length_bag,
+        _last_memorable_password_length,
+    )
+    return _last_memorable_password_length
 
 
 def generate_password():
@@ -167,10 +218,19 @@ def generated_password_entropy():
 def generate_memorable_password(
     replacement_count=MEMORABLE_MAX_REPLACEMENTS,
     symbol_alphabet=MEMORABLE_SYMBOLS,
+    password_length=None,
 ):
-    """Generate two capitalized words with configurable substitutions."""
+    """Generate a memorable password at a selected or non-repeating random length."""
     randomizer = secrets.SystemRandom()
-    words = list(randomizer.choice(MEMORABLE_WORD_PAIRS))
+    if password_length is None:
+        password_length = next_memorable_password_length()
+    word_pairs = MEMORABLE_WORD_PAIRS_BY_LENGTH.get(password_length)
+    if not word_pairs:
+        raise ValueError(
+            f"No memorable password word pairs are available for length "
+            f"{password_length}."
+        )
+    words = list(randomizer.choice(word_pairs))
     replaceable_positions = [
         (word_index, character_index)
         for word_index, word in enumerate(words)
@@ -188,6 +248,24 @@ def generate_memorable_password(
             + word[character_index + 1:]
         )
     words = [word.capitalize() for word in words]
+    padding_count = (
+        password_length
+        - sum(map(len, words))
+        - MEMORABLE_SYMBOL_COUNT
+    )
+    for _ in range(padding_count):
+        insertion_slots = [
+            (word_index, position)
+            for word_index, word in enumerate(words)
+            for position in range(1, len(word) + 1)
+        ]
+        word_index, position = randomizer.choice(insertion_slots)
+        word = words[word_index]
+        words[word_index] = (
+            word[:position]
+            + randomizer.choice(string.ascii_lowercase)
+            + word[position:]
+        )
     symbols = [
         randomizer.choice(symbol_alphabet)
         for _ in range(MEMORABLE_SYMBOL_COUNT)
@@ -201,13 +279,38 @@ def generate_memorable_password(
 def memorable_password_entropy(
     replacement_count=MEMORABLE_MAX_REPLACEMENTS,
     symbol_alphabet=MEMORABLE_SYMBOLS,
+    password_length=None,
 ):
     """Estimate entropy from word, substitution-position, and symbol choices."""
-    pair_count = len(MEMORABLE_WORD_PAIRS)
+    word_pairs = (
+        MEMORABLE_WORD_PAIRS
+        if password_length is None
+        else MEMORABLE_WORD_PAIRS_BY_LENGTH.get(password_length, ())
+    )
+    if not word_pairs:
+        raise ValueError(
+            f"No memorable password word pairs are available for length "
+            f"{password_length}."
+        )
+
+    pair_count = len(word_pairs)
     word_choice_entropy = math.log2(pair_count)
     substitution_position_entropy = 0.0
+    padding_entropy = 0.0
+    if password_length is not None:
+        word_pair_length = sum(map(len, word_pairs[0]))
+        padding_count = (
+            password_length
+            - word_pair_length
+            - MEMORABLE_SYMBOL_COUNT
+        )
+        padding_entropy = padding_count * math.log2(len(string.ascii_lowercase))
+        padding_entropy += sum(
+            math.log2(word_pair_length + index)
+            for index in range(padding_count)
+        )
 
-    for first_word, second_word in MEMORABLE_WORD_PAIRS:
+    for first_word, second_word in word_pairs:
         first_word_positions = sum(
             character in MEMORABLE_SUBSTITUTIONS
             for character in first_word[1:]
@@ -225,7 +328,12 @@ def memorable_password_entropy(
 
     substitution_position_entropy /= pair_count
     symbol_entropy = MEMORABLE_SYMBOL_COUNT * math.log2(len(symbol_alphabet))
-    return word_choice_entropy + substitution_position_entropy + symbol_entropy
+    return (
+        word_choice_entropy
+        + substitution_position_entropy
+        + symbol_entropy
+        + padding_entropy
+    )
 
 
 def estimate_password_entropy(password):
@@ -246,31 +354,55 @@ def estimate_password_entropy(password):
 
 
 def enhance_password(password):
-    """Keep 75% of the original prefix and add random characters to improve it."""
+    """Keep the original password, optionally replace one character, and add at most two."""
     randomizer = secrets.SystemRandom()
-    preserved_length = math.ceil(len(password) * 0.75)
-    preserved_password = password[:preserved_length]
+    enhanced = list(password)
     target_bits = enhancement_target_bits(password)
-    added_characters = []
     character_classes = (
-        string.ascii_lowercase,
         string.ascii_uppercase,
         string.digits,
+        string.ascii_lowercase,
         string.punctuation,
     )
 
-    for character_class in character_classes:
-        if not any(char in character_class for char in preserved_password):
-            added_characters.append(randomizer.choice(character_class))
+    def missing_classes(characters):
+        return [
+            character_class
+            for character_class in character_classes
+            if not any(char in character_class for char in characters)
+        ]
 
-    while True:
-        candidate = preserved_password + "".join(added_characters)
-        if estimate_password_entropy(candidate) >= target_bits:
-            break
-        added_characters.append(randomizer.choice(GENERATED_CHARACTERS))
+    missing = missing_classes(enhanced)
+    if len(missing) > 2:
+        class_counts = [
+            sum(char in character_class for char in enhanced)
+            for character_class in character_classes
+        ]
+        replaceable_positions = [
+            index
+            for index, char in enumerate(enhanced)
+            if any(
+                char in character_class and count > 1
+                for character_class, count in zip(character_classes, class_counts)
+            )
+        ]
+        if replaceable_positions:
+            position = randomizer.choice(replaceable_positions)
+            enhanced[position] = randomizer.choice(missing[0])
 
-    randomizer.shuffle(added_characters)
-    return preserved_password + "".join(added_characters)
+    added_count = 0
+    while (
+        added_count < 2
+        and estimate_password_entropy("".join(enhanced)) < target_bits
+    ):
+        missing = missing_classes(enhanced)
+        character_class = missing[0] if missing else GENERATED_CHARACTERS
+        character = randomizer.choice(character_class)
+        position = randomizer.randrange(len(enhanced) + 1)
+        enhanced.insert(position, character)
+        added_count += 1
+
+    return "".join(enhanced)
 
 
 def enhancement_target_bits(password):
@@ -288,6 +420,16 @@ def should_offer_password_enhancement(password, entropy_bits):
     return bool(password) and entropy_bits < TARGET_ENTROPY_BITS
 
 
+def password_policy_checks(password, entropy_bits, target_bits=TARGET_ENTROPY_BITS):
+    return {
+        "Length": len(password) >= MIN_PASSWORD_LENGTH,
+        "Uppercase": any(char.isupper() for char in password),
+        "Lowercase": any(char.islower() for char in password),
+        "Number": any(char.isdigit() for char in password),
+        "Strength target": entropy_bits >= target_bits,
+    }
+
+
 def password_audit_report(
     password,
     entropy_bits,
@@ -301,27 +443,28 @@ def password_audit_report(
             "or breached passwords."
         )
 
-    if len(password) >= MIN_PASSWORD_LENGTH:
+    checks = password_policy_checks(password, entropy_bits, target_bits)
+    if checks["Length"]:
         report.append("PASS: Length requirement met")
     else:
         report.append("FAIL: Password must be at least 12 characters")
 
-    if any(char.isupper() for char in password):
+    if checks["Uppercase"]:
         report.append("PASS: Contains uppercase letter")
     else:
         report.append("FAIL: Missing uppercase letter")
 
-    if any(char.islower() for char in password):
+    if checks["Lowercase"]:
         report.append("PASS: Contains lowercase letter")
     else:
         report.append("FAIL: Missing lowercase letter")
 
-    if any(char.isdigit() for char in password):
+    if checks["Number"]:
         report.append("PASS: Contains number")
     else:
         report.append("FAIL: Missing number")
 
-    if entropy_bits >= target_bits:
+    if checks["Strength target"]:
         report.append(
             f"PASS: Strength requirement met "
             f"({target_bits}-bit entropy target)"
@@ -331,11 +474,238 @@ def password_audit_report(
     return "\n".join(report)
 
 
+def analyze_generated_password_samples(
+    sample_count=SAMPLE_ANALYSIS_COUNT,
+    progress_callback=None,
+    cancellation_event=None,
+):
+    if sample_count < 1:
+        raise ValueError("Sample count must be at least one.")
+
+    profiles = [
+        ("Strongest password", STRONG_PASSWORD_TARGET_ENTROPY_BITS, None, None),
+        *(
+            (name, MEMORABLE_TARGET_ENTROPY_BITS, replacements, symbols)
+            for name, replacements, symbols in MEMORABLE_PROFILES
+        ),
+    ]
+    results = {
+        name: {
+            "name": name,
+            "target_bits": target_bits,
+            "entropy_total": 0.0,
+            "minimum_entropy_bits": None,
+            "maximum_entropy_bits": 0.0,
+            "check_pass_counts": {
+                check_name: 0
+                for check_name in (
+                    "Length",
+                    "Uppercase",
+                    "Lowercase",
+                    "Number",
+                    "Strength target",
+                )
+            },
+        }
+        for name, target_bits, _, _ in profiles
+    }
+
+    def record_sample(name, password, entropy_bits):
+        result = results[name]
+        result["entropy_total"] += entropy_bits
+        if result["minimum_entropy_bits"] is None:
+            result["minimum_entropy_bits"] = entropy_bits
+        else:
+            result["minimum_entropy_bits"] = min(
+                result["minimum_entropy_bits"],
+                entropy_bits,
+            )
+        result["maximum_entropy_bits"] = max(
+            result["maximum_entropy_bits"],
+            entropy_bits,
+        )
+        checks = password_policy_checks(
+            password,
+            entropy_bits,
+            result["target_bits"],
+        )
+        for check_name, passed in checks.items():
+            result["check_pass_counts"][check_name] += passed
+
+    strong_entropy = generated_password_entropy()
+    memorable_entropy_cache = {}
+    length_bags = {
+        name: []
+        for name, _, replacements, _ in profiles
+        if replacements is not None
+    }
+    previous_lengths = dict.fromkeys(length_bags)
+
+    for sample_index in range(sample_count):
+        if cancellation_event is not None and cancellation_event.is_set():
+            raise InterruptedError("Local sample analysis was cancelled.")
+
+        password = generate_password()
+        record_sample("Strongest password", password, strong_entropy)
+
+        for name, _, replacement_count, symbol_alphabet in profiles[1:]:
+            password_length = take_next_non_repeating_length(
+                length_bags[name],
+                previous_lengths[name],
+            )
+            previous_lengths[name] = password_length
+            password = generate_memorable_password(
+                replacement_count,
+                symbol_alphabet,
+                password_length,
+            )
+            entropy_key = (
+                replacement_count,
+                symbol_alphabet,
+                password_length,
+            )
+            if entropy_key not in memorable_entropy_cache:
+                memorable_entropy_cache[entropy_key] = memorable_password_entropy(
+                    replacement_count,
+                    symbol_alphabet,
+                    password_length,
+                )
+            record_sample(
+                name,
+                password,
+                memorable_entropy_cache[entropy_key],
+            )
+
+        completed_samples = sample_index + 1
+        if (
+            progress_callback is not None
+            and (
+                completed_samples % 10_000 == 0
+                or completed_samples == sample_count
+            )
+        ):
+            progress_callback(completed_samples)
+
+    for result in results.values():
+        average_entropy = result.pop("entropy_total") / sample_count
+        result["average_entropy_bits"] = min(
+            max(average_entropy, result["minimum_entropy_bits"]),
+            result["maximum_entropy_bits"],
+        )
+        result["sample_count"] = sample_count
+        result["check_pass_rates"] = {
+            check_name: passed_count / sample_count * 100
+            for check_name, passed_count in result.pop(
+                "check_pass_counts"
+            ).items()
+        }
+    return list(results.values())
+
+
+def draw_sample_strength_chart(chart_content, chart_canvas, results):
+    maximum_entropy = max(
+        result["average_entropy_bits"]
+        for result in results
+    )
+    axis_maximum = max(20, math.ceil(maximum_entropy / 20) * 20)
+    left, right, top, bottom = 65, 830, 35, 245
+    chart_canvas.create_text(
+        (left + right) / 2,
+        14,
+        text="Average estimated entropy (bits)",
+    )
+    for tick in range(5):
+        entropy_tick = axis_maximum * tick / 4
+        y = bottom - entropy_tick / axis_maximum * (bottom - top)
+        chart_canvas.create_line(
+            left,
+            y,
+            right,
+            y,
+            fill="#d9d9d9",
+        )
+        chart_canvas.create_text(
+            left - 12,
+            y,
+            text=f"{entropy_tick:.0f}",
+            anchor="e",
+        )
+
+    labels = {
+        "Strongest password": "Strongest\npassword",
+        "More memorable (1 digit)": "More memorable\n(1 digit)",
+        "Balanced (2 digits)": "Balanced\n(2 digits)",
+        "Less memorable (3 digits)": "Less memorable\n(3 digits)",
+    }
+    slot_width = (right - left) / len(results)
+    colors = ("#386cb0", "#7fc97f", "#fdc086", "#beaed4")
+    for index, result in enumerate(results):
+        center_x = left + slot_width * (index + 0.5)
+        bar_top = (
+            bottom
+            - result["average_entropy_bits"]
+            / axis_maximum
+            * (bottom - top)
+        )
+        chart_canvas.create_rectangle(
+            center_x - 42,
+            bar_top,
+            center_x + 42,
+            bottom,
+            fill=colors[index],
+            outline="",
+        )
+        chart_canvas.create_text(
+            center_x,
+            bar_top - 12,
+            text=f"{result['average_entropy_bits']:.1f}",
+            font=("TkDefaultFont", 9, "bold"),
+        )
+        chart_canvas.create_text(
+            center_x,
+            bottom + 24,
+            text=labels[result["name"]],
+            justify="center",
+        )
+        chart_canvas.create_text(
+            center_x,
+            bottom + 58,
+            text=f"Target: {result['target_bits']} bits",
+        )
+
+    for result in results:
+        rates = result["check_pass_rates"]
+        summary = (
+            f"{result['name']}: average {result['average_entropy_bits']:.1f} bits "
+            f"(range {result['minimum_entropy_bits']:.1f}-"
+            f"{result['maximum_entropy_bits']:.1f}); "
+            f"{rates['Strength target']:.1f}% met the "
+            f"{result['target_bits']}-bit target; policy checks passed - "
+            f"length {rates['Length']:.1f}%, uppercase "
+            f"{rates['Uppercase']:.1f}%, lowercase {rates['Lowercase']:.1f}%, "
+            f"number {rates['Number']:.1f}%."
+        )
+        ttk.Label(
+            chart_content,
+            text=summary,
+            wraplength=850,
+            justify="left",
+        ).pack(anchor="w", pady=2)
+
+
 def main():
     root = tk.Tk()
     root.title("Password Auditor")
     root.geometry("560x480")
     root.minsize(480, 420)
+    active_sample_cancel_event = None
+
+    def close_main_window():
+        if active_sample_cancel_event is not None:
+            active_sample_cancel_event.set()
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", close_main_window)
 
     content = ttk.Frame(root, padding=24)
     content.pack(fill="both", expand=True)
@@ -360,7 +730,10 @@ def main():
     )
     ttk.Label(
         memorable_options_frame,
-        text="More random changes increase strength but are harder to remember.",
+        text=(
+            "Lengths vary from 15 to 20 characters without repeating until all "
+            "six lengths have been used."
+        ),
     ).pack(anchor="w", pady=(0, 6))
 
     password_var = tk.StringVar()
@@ -448,7 +821,6 @@ def main():
         password_var.set("")
         original_password = audited_password_var.get()
         original_entropy = estimate_password_entropy(original_password)
-        target_bits = enhancement_target_bits(original_password)
         password = enhance_password(original_password)
         enhanced_entropy = estimate_password_entropy(password)
 
@@ -462,12 +834,14 @@ def main():
             )
         else:
             details = f"Estimated entropy: {enhanced_entropy:.1f} bits."
+        if enhanced_entropy < TARGET_ENTROPY_BITS:
+            details += " Still below 80 bits; you can enhance it again."
         generated_var.set(f"Enhanced password: {password}\n{details}")
         show_audit_result(
             password,
             enhanced_entropy,
             "enhanced character-set estimate",
-            target_bits,
+            TARGET_ENTROPY_BITS,
         )
 
     def show_memorable_options():
@@ -487,16 +861,131 @@ def main():
             replacement_count,
             symbol_alphabet,
         )
+        password_length = len(password)
         generated_var.set(f"{profile_name}: {password}")
         show_audit_result(
             password,
             memorable_password_entropy(
                 replacement_count,
                 symbol_alphabet,
+                password_length,
             ),
             f"{profile_name.lower()} generation choices",
             MEMORABLE_TARGET_ENTROPY_BITS,
         )
+
+    def show_sample_chart():
+        nonlocal active_sample_cancel_event
+
+        chart_window = tk.Toplevel(root)
+        chart_window.title("Local Sample Strength")
+        chart_window.geometry("900x650")
+        chart_window.minsize(900, 600)
+        cancellation_event = threading.Event()
+        active_sample_cancel_event = cancellation_event
+        progress_updates = queue.Queue()
+        executor = ThreadPoolExecutor(max_workers=1)
+        analysis_future = executor.submit(
+            analyze_generated_password_samples,
+            SAMPLE_ANALYSIS_COUNT,
+            progress_updates.put,
+            cancellation_event,
+        )
+        analysis_future.add_done_callback(
+            lambda _: executor.shutdown(wait=False)
+        )
+        chart_open = True
+
+        chart_content = ttk.Frame(chart_window, padding=16)
+        chart_content.pack(fill="both", expand=True)
+        ttk.Label(
+            chart_content,
+            text=(
+                f"Strength across {SAMPLE_ANALYSIS_COUNT:,} generated samples "
+                "per option"
+            ),
+            font=("TkDefaultFont", 14, "bold"),
+        ).pack(anchor="w", pady=(0, 6))
+        ttk.Label(
+            chart_content,
+            text=(
+                "Bars show mean estimated generation entropy. This is not a breach "
+                "check; no passwords are sent to any website. This may take a while; "
+                "closing this window cancels the analysis."
+            ),
+            wraplength=850,
+        ).pack(anchor="w", pady=(0, 8))
+        status_label = ttk.Label(
+            chart_content,
+            text=f"Generated 0 of {SAMPLE_ANALYSIS_COUNT:,} samples per option.",
+        )
+        status_label.pack(anchor="w")
+        progress_bar = ttk.Progressbar(
+            chart_content,
+            maximum=SAMPLE_ANALYSIS_COUNT,
+            mode="determinate",
+        )
+        progress_bar.pack(fill="x", pady=(4, 8))
+        chart_canvas = tk.Canvas(
+            chart_content,
+            width=850,
+            height=340,
+            background="white",
+            highlightthickness=1,
+        )
+        chart_canvas.pack(fill="x", pady=(8, 12))
+
+        def close_chart_window():
+            nonlocal chart_open
+            chart_open = False
+            cancellation_event.set()
+            chart_window.destroy()
+
+        chart_window.protocol("WM_DELETE_WINDOW", close_chart_window)
+
+        def poll_analysis():
+            nonlocal active_sample_cancel_event
+
+            if chart_open:
+                latest_count = None
+                while True:
+                    try:
+                        latest_count = progress_updates.get_nowait()
+                    except queue.Empty:
+                        break
+                if latest_count is not None:
+                    progress_bar["value"] = latest_count
+                    status_label.configure(
+                        text=(
+                            f"Generated {latest_count:,} of "
+                            f"{SAMPLE_ANALYSIS_COUNT:,} samples per option."
+                        )
+                    )
+
+            if analysis_future.done():
+                if active_sample_cancel_event is cancellation_event:
+                    active_sample_cancel_event = None
+                sample_chart_button.configure(state="normal")
+                if chart_open:
+                    error = analysis_future.exception()
+                    if isinstance(error, InterruptedError):
+                        status_label.configure(text="Analysis cancelled.")
+                    elif error is not None:
+                        status_label.configure(text=f"Analysis failed: {error}")
+                    else:
+                        status_label.destroy()
+                        progress_bar.destroy()
+                        draw_sample_strength_chart(
+                            chart_content,
+                            chart_canvas,
+                            analysis_future.result(),
+                        )
+                return
+
+            root.after(100, poll_analysis)
+
+        sample_chart_button.configure(state="disabled")
+        root.after(100, poll_analysis)
 
     def show_password_entry():
         memorable_options_frame.pack_forget()
@@ -533,6 +1022,12 @@ def main():
         text="Enter my own",
         command=show_password_entry,
     ).pack(side="left", expand=True, fill="x", padx=(4, 0))
+    sample_chart_button = ttk.Button(
+        content,
+        text=f"Chart {SAMPLE_ANALYSIS_COUNT:,} samples per generated option",
+        command=show_sample_chart,
+    )
+    sample_chart_button.pack(fill="x", pady=(0, 12))
     ttk.Button(
         input_frame,
         text="Audit Password",
@@ -540,7 +1035,7 @@ def main():
     ).pack(anchor="w")
     enhance_button = ttk.Button(
         output_frame,
-        text="Enhance password (keep 75%; 80 bits / 30% stronger)",
+        text="Enhance password (max 2 added characters)",
         command=show_enhanced_password,
     )
 
