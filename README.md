@@ -23,6 +23,12 @@ pass rates, with progress reporting and cancellation by closing the window. This
 analysis is local only: it does not contact a breach-checking website or verify
 passwords against a breach database.
 
+The separate synthetic-enhancement analysis applies the same enhancement algorithm
+to one million locally generated lowercase strings with optional digit suffixes. It
+charts average entropy before and after enhancement, the estimated improvement, and
+the share reaching the 80-bit target. It does not download, load, or transform real
+breached passwords.
+
 The auditor estimates entered-password entropy using
 `password length × log2(character pool size)`. For generated passwords, it reports
 entropy from the actual word, insertion-position, and random-character choices. The

@@ -353,9 +353,10 @@ def estimate_password_entropy(password):
     return len(password) * math.log2(character_pool_size)
 
 
-def enhance_password(password):
+def enhance_password(password, randomizer=None):
     """Keep the original password, optionally replace one character, and add at most two."""
-    randomizer = secrets.SystemRandom()
+    if randomizer is None:
+        randomizer = secrets.SystemRandom()
     enhanced = list(password)
     target_bits = enhancement_target_bits(password)
     character_classes = (
@@ -602,6 +603,138 @@ def analyze_generated_password_samples(
     return list(results.values())
 
 
+def generate_synthetic_weak_password(randomizer):
+    letters = "".join(
+        randomizer.choice(string.ascii_lowercase)
+        for _ in range(randomizer.randint(6, 10))
+    )
+    digit_count = randomizer.randint(0, 2)
+    digits = "".join(
+        randomizer.choice(string.digits)
+        for _ in range(digit_count)
+    )
+    return letters + digits
+
+
+def analyze_synthetic_password_enhancements(
+    sample_count=SAMPLE_ANALYSIS_COUNT,
+    progress_callback=None,
+    cancellation_event=None,
+):
+    if sample_count < 1:
+        raise ValueError("Sample count must be at least one.")
+
+    randomizer = secrets.SystemRandom()
+    original_entropy_total = 0.0
+    enhanced_entropy_total = 0.0
+    improvement_percentage_total = 0.0
+    added_character_total = 0
+    original_entropy_minimum = None
+    original_entropy_maximum = 0.0
+    enhanced_entropy_minimum = None
+    enhanced_entropy_maximum = 0.0
+    target_reached_count = 0
+    enhanced_check_pass_counts = {
+        check_name: 0
+        for check_name in (
+            "Length",
+            "Uppercase",
+            "Lowercase",
+            "Number",
+            "Strength target",
+        )
+    }
+
+    for sample_index in range(sample_count):
+        if cancellation_event is not None and cancellation_event.is_set():
+            raise InterruptedError("Synthetic password analysis was cancelled.")
+
+        original_password = generate_synthetic_weak_password(randomizer)
+        original_entropy = estimate_password_entropy(original_password)
+        enhanced_password = enhance_password(original_password, randomizer)
+        enhanced_entropy = estimate_password_entropy(enhanced_password)
+        original_entropy_total += original_entropy
+        enhanced_entropy_total += enhanced_entropy
+        improvement_percentage_total += (
+            (enhanced_entropy / original_entropy - 1) * 100
+        )
+        added_character_total += len(enhanced_password) - len(original_password)
+
+        if original_entropy_minimum is None:
+            original_entropy_minimum = original_entropy
+            enhanced_entropy_minimum = enhanced_entropy
+        else:
+            original_entropy_minimum = min(
+                original_entropy_minimum,
+                original_entropy,
+            )
+            enhanced_entropy_minimum = min(
+                enhanced_entropy_minimum,
+                enhanced_entropy,
+            )
+        original_entropy_maximum = max(
+            original_entropy_maximum,
+            original_entropy,
+        )
+        enhanced_entropy_maximum = max(
+            enhanced_entropy_maximum,
+            enhanced_entropy,
+        )
+
+        if enhanced_entropy >= TARGET_ENTROPY_BITS:
+            target_reached_count += 1
+        checks = password_policy_checks(
+            enhanced_password,
+            enhanced_entropy,
+            TARGET_ENTROPY_BITS,
+        )
+        for check_name, passed in checks.items():
+            enhanced_check_pass_counts[check_name] += passed
+
+        completed_samples = sample_index + 1
+        if (
+            progress_callback is not None
+            and (
+                completed_samples % 10_000 == 0
+                or completed_samples == sample_count
+            )
+        ):
+            progress_callback(completed_samples)
+
+    return {
+        "sample_count": sample_count,
+        "target_bits": TARGET_ENTROPY_BITS,
+        "average_original_entropy_bits": (
+            original_entropy_total / sample_count
+        ),
+        "average_enhanced_entropy_bits": (
+            enhanced_entropy_total / sample_count
+        ),
+        "average_improvement_bits": (
+            enhanced_entropy_total - original_entropy_total
+        ) / sample_count,
+        "average_improvement_percentage": (
+            improvement_percentage_total / sample_count
+        ),
+        "original_entropy_range": (
+            original_entropy_minimum,
+            original_entropy_maximum,
+        ),
+        "enhanced_entropy_range": (
+            enhanced_entropy_minimum,
+            enhanced_entropy_maximum,
+        ),
+        "average_added_characters": added_character_total / sample_count,
+        "target_reached_percentage": (
+            target_reached_count / sample_count * 100
+        ),
+        "enhanced_policy_pass_rates": {
+            check_name: pass_count / sample_count * 100
+            for check_name, pass_count in enhanced_check_pass_counts.items()
+        },
+    }
+
+
 def draw_sample_strength_chart(chart_content, chart_canvas, results):
     maximum_entropy = max(
         result["average_entropy_bits"]
@@ -691,6 +824,86 @@ def draw_sample_strength_chart(chart_content, chart_canvas, results):
             wraplength=850,
             justify="left",
         ).pack(anchor="w", pady=2)
+
+
+def draw_synthetic_enhancement_chart(chart_content, chart_canvas, result):
+    original_entropy = result["average_original_entropy_bits"]
+    enhanced_entropy = result["average_enhanced_entropy_bits"]
+    axis_maximum = max(20, math.ceil(max(original_entropy, enhanced_entropy) / 20) * 20)
+    left, right, top, bottom = 85, 815, 35, 245
+    chart_canvas.create_text(
+        (left + right) / 2,
+        14,
+        text="Mean estimated entropy (bits)",
+    )
+    for tick in range(5):
+        entropy_tick = axis_maximum * tick / 4
+        y = bottom - entropy_tick / axis_maximum * (bottom - top)
+        chart_canvas.create_line(left, y, right, y, fill="#d9d9d9")
+        chart_canvas.create_text(
+            left - 12,
+            y,
+            text=f"{entropy_tick:.0f}",
+            anchor="e",
+        )
+
+    bars = (
+        ("Before enhancement", original_entropy, "#fdc086", 300),
+        ("After enhancement", enhanced_entropy, "#7fc97f", 600),
+    )
+    for label, entropy, color, center_x in bars:
+        bar_top = bottom - entropy / axis_maximum * (bottom - top)
+        chart_canvas.create_rectangle(
+            center_x - 70,
+            bar_top,
+            center_x + 70,
+            bottom,
+            fill=color,
+            outline="",
+        )
+        chart_canvas.create_text(
+            center_x,
+            bar_top - 12,
+            text=f"{entropy:.1f}",
+            font=("TkDefaultFont", 10, "bold"),
+        )
+        chart_canvas.create_text(
+            center_x,
+            bottom + 24,
+            text=label,
+        )
+
+    original_minimum, original_maximum = result["original_entropy_range"]
+    enhanced_minimum, enhanced_maximum = result["enhanced_entropy_range"]
+    rates = result["enhanced_policy_pass_rates"]
+    summary = (
+        f"Synthetic samples: {result['sample_count']:,}. Average increase: "
+        f"{result['average_improvement_bits']:.1f} bits "
+        f"({result['average_improvement_percentage']:.1f}%). "
+        f"Original range: {original_minimum:.1f}-{original_maximum:.1f} bits; "
+        f"enhanced range: {enhanced_minimum:.1f}-{enhanced_maximum:.1f} bits. "
+        f"Average characters added: {result['average_added_characters']:.2f}. "
+        f"{result['target_reached_percentage']:.1f}% reached the "
+        f"{result['target_bits']}-bit target."
+    )
+    ttk.Label(
+        chart_content,
+        text=summary,
+        wraplength=850,
+        justify="left",
+    ).pack(anchor="w", pady=2)
+    check_summary = (
+        "Enhanced policy checks passed: "
+        f"length {rates['Length']:.1f}%, uppercase {rates['Uppercase']:.1f}%, "
+        f"lowercase {rates['Lowercase']:.1f}%, number {rates['Number']:.1f}%, "
+        f"strength target {rates['Strength target']:.1f}%."
+    )
+    ttk.Label(
+        chart_content,
+        text=check_summary,
+        wraplength=850,
+        justify="left",
+    ).pack(anchor="w", pady=2)
 
 
 def main():
@@ -985,6 +1198,120 @@ def main():
             root.after(100, poll_analysis)
 
         sample_chart_button.configure(state="disabled")
+        enhancement_analysis_button.configure(state="disabled")
+        root.after(100, poll_analysis)
+
+    def show_synthetic_enhancement_analysis():
+        nonlocal active_sample_cancel_event
+
+        analysis_window = tk.Toplevel(root)
+        analysis_window.title("Synthetic Password Enhancement Analysis")
+        analysis_window.geometry("900x600")
+        analysis_window.minsize(900, 550)
+        cancellation_event = threading.Event()
+        active_sample_cancel_event = cancellation_event
+        progress_updates = queue.Queue()
+        executor = ThreadPoolExecutor(max_workers=1)
+        analysis_future = executor.submit(
+            analyze_synthetic_password_enhancements,
+            SAMPLE_ANALYSIS_COUNT,
+            progress_updates.put,
+            cancellation_event,
+        )
+        analysis_future.add_done_callback(
+            lambda _: executor.shutdown(wait=False)
+        )
+        window_open = True
+
+        analysis_content = ttk.Frame(analysis_window, padding=16)
+        analysis_content.pack(fill="both", expand=True)
+        ttk.Label(
+            analysis_content,
+            text="Enhancement impact on synthetic weak passwords",
+            font=("TkDefaultFont", 14, "bold"),
+        ).pack(anchor="w", pady=(0, 6))
+        ttk.Label(
+            analysis_content,
+            text=(
+                f"Runs the existing enhancement on {SAMPLE_ANALYSIS_COUNT:,} "
+                "locally generated lowercase strings with optional digit suffixes. "
+                "No breach corpus or website is used, and individual samples are "
+                "not displayed."
+            ),
+            wraplength=850,
+        ).pack(anchor="w", pady=(0, 8))
+        status_label = ttk.Label(
+            analysis_content,
+            text=f"Analyzed 0 of {SAMPLE_ANALYSIS_COUNT:,} synthetic inputs.",
+        )
+        status_label.pack(anchor="w")
+        progress_bar = ttk.Progressbar(
+            analysis_content,
+            maximum=SAMPLE_ANALYSIS_COUNT,
+            mode="determinate",
+        )
+        progress_bar.pack(fill="x", pady=(4, 8))
+        chart_canvas = tk.Canvas(
+            analysis_content,
+            width=850,
+            height=330,
+            background="white",
+            highlightthickness=1,
+        )
+        chart_canvas.pack(fill="x", pady=(8, 12))
+
+        def close_analysis_window():
+            nonlocal window_open
+            window_open = False
+            cancellation_event.set()
+            analysis_window.destroy()
+
+        analysis_window.protocol("WM_DELETE_WINDOW", close_analysis_window)
+
+        def poll_analysis():
+            nonlocal active_sample_cancel_event
+
+            if window_open:
+                latest_count = None
+                while True:
+                    try:
+                        latest_count = progress_updates.get_nowait()
+                    except queue.Empty:
+                        break
+                if latest_count is not None:
+                    progress_bar["value"] = latest_count
+                    status_label.configure(
+                        text=(
+                            f"Analyzed {latest_count:,} of "
+                            f"{SAMPLE_ANALYSIS_COUNT:,} synthetic inputs."
+                        )
+                    )
+
+            if analysis_future.done():
+                if active_sample_cancel_event is cancellation_event:
+                    active_sample_cancel_event = None
+                sample_chart_button.configure(state="normal")
+                enhancement_analysis_button.configure(state="normal")
+                if window_open:
+                    error = analysis_future.exception()
+                    if isinstance(error, InterruptedError):
+                        status_label.configure(text="Analysis cancelled.")
+                    elif error is not None:
+                        status_label.configure(text=f"Analysis failed: {error}")
+                    else:
+                        status_label.destroy()
+                        progress_bar.destroy()
+                        draw_synthetic_enhancement_chart(
+                            analysis_content,
+                            chart_canvas,
+                            analysis_future.result(),
+                        )
+                return
+
+            root.after(100, poll_analysis)
+
+        sample_chart_button.configure(state="disabled")
+        enhancement_analysis_button.configure(state="disabled")
         root.after(100, poll_analysis)
 
     def show_password_entry():
@@ -1028,6 +1355,12 @@ def main():
         command=show_sample_chart,
     )
     sample_chart_button.pack(fill="x", pady=(0, 12))
+    enhancement_analysis_button = ttk.Button(
+        content,
+        text=f"Analyze {SAMPLE_ANALYSIS_COUNT:,} synthetic weak passwords",
+        command=show_synthetic_enhancement_analysis,
+    )
+    enhancement_analysis_button.pack(fill="x", pady=(0, 12))
     ttk.Button(
         input_frame,
         text="Audit Password",
