@@ -246,10 +246,11 @@ def estimate_password_entropy(password):
 
 
 def enhance_password(password):
-    """Keep 75% of the original prefix and add random characters to reach 80 bits."""
+    """Keep 75% of the original prefix and add random characters to improve it."""
     randomizer = secrets.SystemRandom()
     preserved_length = math.ceil(len(password) * 0.75)
     preserved_password = password[:preserved_length]
+    target_bits = enhancement_target_bits(password)
     added_characters = []
     character_classes = (
         string.ascii_lowercase,
@@ -264,7 +265,7 @@ def enhance_password(password):
 
     while True:
         candidate = preserved_password + "".join(added_characters)
-        if estimate_password_entropy(candidate) >= TARGET_ENTROPY_BITS:
+        if estimate_password_entropy(candidate) >= target_bits:
             break
         added_characters.append(randomizer.choice(GENERATED_CHARACTERS))
 
@@ -272,12 +273,19 @@ def enhance_password(password):
     return preserved_password + "".join(added_characters)
 
 
+def enhancement_target_bits(password):
+    return max(
+        TARGET_ENTROPY_BITS,
+        math.ceil(estimate_password_entropy(password) * ENHANCEMENT_FACTOR),
+    )
+
+
 def entropy_strength_percentage(entropy_bits, target_bits=TARGET_ENTROPY_BITS):
     return min(entropy_bits / target_bits * 100, 100)
 
 
-def should_offer_password_enhancement(entropy_bits):
-    return entropy_bits < TARGET_ENTROPY_BITS
+def should_offer_password_enhancement(password, entropy_bits):
+    return bool(password) and entropy_bits < TARGET_ENTROPY_BITS
 
 
 def password_audit_report(
@@ -287,97 +295,266 @@ def password_audit_report(
     target_bits=TARGET_ENTROPY_BITS,
 ):
     report = [f"Entropy estimate ({estimate_type}): {entropy_bits:.1f} bits"]
-    if estimate_type == "character-set estimate":
+    if "character-set estimate" in estimate_type:
         report.append(
             "Note: This estimate does not account for predictable patterns "
             "or breached passwords."
         )
 
+    if len(password) >= MIN_PASSWORD_LENGTH:
+        report.append("PASS: Length requirement met")
+    else:
+        report.append("FAIL: Password must be at least 12 characters")
 
-print("Password Strength and Policy Auditor")
+    if any(char.isupper() for char in password):
+        report.append("PASS: Contains uppercase letter")
+    else:
+        report.append("FAIL: Missing uppercase letter")
 
-choice = input("Choose an option: [1] Check a password [2] Generate a password: ")
-if choice == "1":
-    password = input("Enter a password: ")
-    entropy_bits = estimate_password_entropy(password)
-    estimate_type = "character-set estimate (length × log₂(pool size))"
-elif choice == "2":
-    password = generate_password()
-    entropy_bits = generated_password_entropy()
-    estimate_type = "passphrase generation choices"
-    print(f"Generated password: {password}")
-else:
-    print("Invalid option. Choose 1 or 2.")
-    raise SystemExit(1)
+    if any(char.islower() for char in password):
+        report.append("PASS: Contains lowercase letter")
+    else:
+        report.append("FAIL: Missing lowercase letter")
 
-report_entropy(entropy_bits, estimate_type)
+    if any(char.isdigit() for char in password):
+        report.append("PASS: Contains number")
+    else:
+        report.append("FAIL: Missing number")
 
-# Length Check
-if len(password) >= MIN_PASSWORD_LENGTH:
-    print("✅ Length requirement met")
-else:
-    print("❌ Password must be at least 12 characters")
-
-# Uppercase Check
-if any(char.isupper() for char in password):
-    print("✅ Contains uppercase letter")
-else:
-    print("❌ Missing uppercase letter")
-
-# Lowercase Check
-if any(char.islower() for char in password):
-    print("✅ Contains lowercase letter")
-else:
-    print("❌ Missing lowercase letter")
-
-# Number Check
-if any(char.isdigit() for char in password):
-    print("✅ Contains number")
-else:
-    print("❌ Missing number")
+    if entropy_bits >= target_bits:
+        report.append(
+            f"PASS: Strength requirement met "
+            f"({target_bits}-bit entropy target)"
+        )
+    else:
+        report.append(f"FAIL: Strength below target ({target_bits} bits)")
+    return "\n".join(report)
 
 
+def main():
+    root = tk.Tk()
+    root.title("Password Auditor")
+    root.geometry("560x480")
+    root.minsize(480, 420)
 
+    content = ttk.Frame(root, padding=24)
+    content.pack(fill="both", expand=True)
 
+    ttk.Label(
+        content,
+        text="Password Auditor",
+        font=("TkDefaultFont", 20, "bold"),
+    ).pack(pady=(0, 12))
+    ttk.Label(
+        content,
+        text="Choose how you would like to check your password:",
+    ).pack(pady=(0, 14))
 
-print("Password Strength and Policy Auditor")
+    choices = ttk.Frame(content)
+    choices.pack(fill="x", pady=(0, 18))
 
-choice = input("Choose an option: [1] Check a password [2] Generate a password: ")
-if choice == "1":
-    password = input("Enter a password: ")
-    entropy_bits = estimate_password_entropy(password)
-    estimate_type = "character-set estimate (length × log₂(pool size))"
-elif choice == "2":
-    password = generate_password()
-    entropy_bits = generated_password_entropy()
-    estimate_type = "passphrase generation choices"
-    print(f"Generated password: {password}")
-else:
-    print("Invalid option. Choose 1 or 2.")
-    raise SystemExit(1)
-
-report_entropy(entropy_bits, estimate_type)
-
-
-
-
-
-#Enhancing a user-typed password to reach higher entropy estimate
-report_entropy(entropy_bits, estimate_type)
-run_policy_checks(password)
-
-# Enhancement option (only for passwords the user entered)
-if choice == "1" and password:
-    enhance = input(
-        "\nWould you like to enhance this password to make it 30% stronger? [Y/N]: "
+    memorable_options_frame = ttk.LabelFrame(
+        content,
+        text="Memorable password style",
+        padding=8,
     )
-    if enhance.strip().lower() in ("y", "yes"):
-        enhanced_password = enhance_password(password)
-        enhanced_bits = estimate_password_entropy(enhanced_password)
-        improvement = (enhanced_bits / entropy_bits - 1) * 100
-        print(f"\nEnhanced password: {enhanced_password}")
-        print(f"Improvement: {entropy_bits:.1f} -> {enhanced_bits:.1f} bits (+{improvement:.0f}%)")
-        report_entropy(enhanced_bits, "character-set estimate (length × log₂(pool size))")
-        run_policy_checks(enhanced_password)
-elif choice == "1":
-    print("Nothing to enhance: the password is empty.")
+    ttk.Label(
+        memorable_options_frame,
+        text="More random changes increase strength but are harder to remember.",
+    ).pack(anchor="w", pady=(0, 6))
+
+    password_var = tk.StringVar()
+    audited_password_var = tk.StringVar()
+    generated_var = tk.StringVar()
+    strength_var = tk.StringVar()
+    report_var = tk.StringVar()
+
+    input_frame = ttk.Frame(content)
+    ttk.Label(input_frame, text="Enter your password:").pack(anchor="w")
+    password_entry = ttk.Entry(input_frame, textvariable=password_var, show="*")
+    password_entry.pack(fill="x", pady=(6, 10))
+
+    output_frame = ttk.Frame(content)
+    ttk.Label(
+        output_frame,
+        textvariable=generated_var,
+        font=("TkDefaultFont", 12, "bold"),
+        wraplength=500,
+    ).pack(anchor="w", pady=(0, 10))
+    ttk.Label(
+        output_frame,
+        textvariable=strength_var,
+        font=("TkDefaultFont", 11, "bold"),
+    ).pack(anchor="w")
+    strength_bar = ttk.Progressbar(
+        output_frame,
+        maximum=100,
+        mode="determinate",
+    )
+    strength_bar.pack(fill="x", pady=(4, 12))
+    ttk.Label(
+        output_frame,
+        text="Password checks",
+        font=("TkDefaultFont", 10, "bold"),
+    ).pack(anchor="w", pady=(0, 4))
+    ttk.Label(
+        output_frame,
+        textvariable=report_var,
+        justify="left",
+        wraplength=500,
+    ).pack(anchor="w")
+
+    def show_audit_result(password, entropy_bits, estimate_type, target_bits):
+        audited_password_var.set(password)
+        strength_percentage = entropy_strength_percentage(
+            entropy_bits,
+            target_bits,
+        )
+        strength_var.set(
+            f"Strength: {strength_percentage:.1f}% of the "
+            f"{target_bits}-bit target ({entropy_bits:.1f} bits)"
+        )
+        strength_bar["value"] = strength_percentage
+        report_var.set(
+            password_audit_report(
+                password,
+                entropy_bits,
+                estimate_type,
+                target_bits,
+            )
+        )
+        if should_offer_password_enhancement(password, entropy_bits):
+            enhance_button.pack(anchor="w", pady=(10, 0))
+        else:
+            enhance_button.pack_forget()
+        output_frame.pack(fill="x", anchor="w")
+
+    def show_generated_password():
+        memorable_options_frame.pack_forget()
+        input_frame.pack_forget()
+        password_var.set("")
+        password = generate_password()
+        generated_var.set(f"Generated password: {password}")
+        show_audit_result(
+            password,
+            generated_password_entropy(),
+            "passphrase generation choices",
+            STRONG_PASSWORD_TARGET_ENTROPY_BITS,
+        )
+
+    def show_enhanced_password():
+        memorable_options_frame.pack_forget()
+        input_frame.pack_forget()
+        password_var.set("")
+        original_password = audited_password_var.get()
+        original_entropy = estimate_password_entropy(original_password)
+        target_bits = enhancement_target_bits(original_password)
+        password = enhance_password(original_password)
+        enhanced_entropy = estimate_password_entropy(password)
+
+        if original_entropy:
+            improvement = (
+                (enhanced_entropy / original_entropy - 1) * 100
+            )
+            details = (
+                f"Estimated entropy: {original_entropy:.1f} -> "
+                f"{enhanced_entropy:.1f} bits (+{improvement:.0f}%)."
+            )
+        else:
+            details = f"Estimated entropy: {enhanced_entropy:.1f} bits."
+        generated_var.set(f"Enhanced password: {password}\n{details}")
+        show_audit_result(
+            password,
+            enhanced_entropy,
+            "enhanced character-set estimate",
+            target_bits,
+        )
+
+    def show_memorable_options():
+        input_frame.pack_forget()
+        output_frame.pack_forget()
+        password_var.set("")
+        generated_var.set("")
+        strength_var.set("")
+        strength_bar["value"] = 0
+        report_var.set("")
+        memorable_options_frame.pack(fill="x", pady=(0, 12))
+
+    def show_memorable_password(profile_name, replacement_count, symbol_alphabet):
+        input_frame.pack_forget()
+        password_var.set("")
+        password = generate_memorable_password(
+            replacement_count,
+            symbol_alphabet,
+        )
+        generated_var.set(f"{profile_name}: {password}")
+        show_audit_result(
+            password,
+            memorable_password_entropy(
+                replacement_count,
+                symbol_alphabet,
+            ),
+            f"{profile_name.lower()} generation choices",
+            MEMORABLE_TARGET_ENTROPY_BITS,
+        )
+
+    def show_password_entry():
+        memorable_options_frame.pack_forget()
+        generated_var.set("")
+        strength_var.set("")
+        strength_bar["value"] = 0
+        report_var.set("")
+        output_frame.pack_forget()
+        input_frame.pack(fill="x", pady=(0, 12))
+        password_entry.focus_set()
+
+    def audit_entered_password():
+        password = password_var.get()
+        entropy_bits = estimate_password_entropy(password)
+        show_audit_result(
+            password,
+            entropy_bits,
+            "character-set estimate",
+            TARGET_ENTROPY_BITS,
+        )
+
+    ttk.Button(
+        choices,
+        text="Strongest password",
+        command=show_generated_password,
+    ).pack(side="left", expand=True, fill="x", padx=(0, 4))
+    ttk.Button(
+        choices,
+        text="Memorable password",
+        command=show_memorable_options,
+    ).pack(side="left", expand=True, fill="x", padx=4)
+    ttk.Button(
+        choices,
+        text="Enter my own",
+        command=show_password_entry,
+    ).pack(side="left", expand=True, fill="x", padx=(4, 0))
+    ttk.Button(
+        input_frame,
+        text="Audit Password",
+        command=audit_entered_password,
+    ).pack(anchor="w")
+    enhance_button = ttk.Button(
+        output_frame,
+        text="Enhance password (keep 75%; 80 bits / 30% stronger)",
+        command=show_enhanced_password,
+    )
+
+    for profile_name, replacement_count, symbol_alphabet in MEMORABLE_PROFILES:
+        ttk.Button(
+            memorable_options_frame,
+            text=profile_name,
+            command=lambda name=profile_name, count=replacement_count, alphabet=symbol_alphabet: (
+                show_memorable_password(name, count, alphabet)
+            ),
+        ).pack(fill="x", pady=2)
+
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
