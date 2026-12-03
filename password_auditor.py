@@ -1,13 +1,16 @@
 import math
 import secrets
 import string
+import tkinter as tk
+from tkinter import ttk
 
 
 MIN_PASSWORD_LENGTH = 12
 TARGET_ENTROPY_BITS = 80
-MAX_GENERATED_PASSWORD_LENGTH = 28
+STRONG_PASSWORD_TARGET_ENTROPY_BITS = 140
+MAX_GENERATED_PASSWORD_LENGTH = 37
 GENERATED_WORD_COUNT = 2
-GENERATED_SUFFIX_LENGTH = 8
+GENERATED_SUFFIX_LENGTH = 16
 GENERATED_SUFFIX_GROUP_LENGTH = 4
 GENERATED_EMBEDDED_CHARACTER_COUNT = 4
 GENERATED_EMBEDDED_CHARACTERS = string.digits + string.punctuation.replace("-", "")
@@ -35,9 +38,58 @@ WORDS = (
     "pebble", "pepper", "petal", "picnic", "pine", "planet", "plum", "pocket",
     "pollen", "poppy", "puzzle", "quartz", "radish", "raven", "river", "robin",
     "sandal", "shadow", "silver", "sprout", "spruce", "teacup", "timber", "tulip",
+    "airport", "apricot", "avocado", "backpack", "battery", "blossom", "bluebird",
+    "campfire", "captain", "compass", "diamond", "dolphin", "emerald", "evening",
+    "example", "factory", "freedom", "glacier", "harmony", "holiday", "journey",
+    "lantern", "library", "machine", "magical", "mystery", "octopus", "phoenix",
+    "rainbow", "science", "seaside", "silence", "sunrise", "teacher", "uniform",
+    "village", "whisper", "wildlife", "yearbook", "baseball", "birthday", "calendar",
+    "computer", "elephant", "football", "gardener", "handmade", "honeybee",
+    "islander", "mushroom", "musician", "painting", "platinum", "raincoat",
+    "sandwich", "snowfall", "terminal", "tomorrow", "triangle", "ultimate",
+    "wildwood", "wishlist", "workshop", "bookcase", "daylight", "dogwood",
+    "favorite", "jealousy", "keyboard", "pavement", "starting", "twilight",
+    "valuable", "warrior", "weekday",
 )
 GENERATABLE_WORDS = tuple(
     word for word in WORDS if len(word) <= MAX_GENERATED_WORD_LENGTH
+)
+MEMORABLE_TARGET_ENTROPY_BITS = 65
+MEMORABLE_SUBSTITUTIONS = {
+    "a": "4",
+    "e": "3",
+    "i": "1",
+    "o": "0",
+    "s": "5",
+}
+MEMORABLE_MAX_REPLACEMENTS = 3
+MEMORABLE_SYMBOL_COUNT = 2
+MEMORABLE_SYMBOLS = string.punctuation.replace("-", "")
+MEMORABLE_PROFILES = (
+    ("More memorable (1 digit)", 1, "!?"),
+    ("Balanced (2 digits)", 2, "!@#$%"),
+    ("Less memorable (3 digits)", 3, MEMORABLE_SYMBOLS),
+)
+MEMORABLE_MIN_PASSWORD_LENGTH = 13
+MEMORABLE_MAX_PASSWORD_LENGTH = 18
+MEMORABLE_MIN_WORD_LENGTH = 5
+MEMORABLE_MAX_WORD_LENGTH = (
+    MEMORABLE_MAX_PASSWORD_LENGTH - MEMORABLE_SYMBOL_COUNT
+) // GENERATED_WORD_COUNT
+MEMORABLE_MIN_WORD_PAIR_LENGTH = (
+    MEMORABLE_MIN_PASSWORD_LENGTH - MEMORABLE_SYMBOL_COUNT
+)
+MEMORABLE_WORDS = tuple(
+    word for word in WORDS
+    if MEMORABLE_MIN_WORD_LENGTH <= len(word) <= MEMORABLE_MAX_WORD_LENGTH
+    and sum(char in MEMORABLE_SUBSTITUTIONS for char in word[1:]) >= 2
+)
+MEMORABLE_WORD_PAIRS = tuple(
+    (first_word, second_word)
+    for first_word in MEMORABLE_WORDS
+    for second_word in MEMORABLE_WORDS
+    if first_word != second_word
+    and len(first_word) + len(second_word) >= MEMORABLE_MIN_WORD_PAIR_LENGTH
 )
 
 
@@ -112,6 +164,70 @@ def generated_password_entropy():
     )
 
 
+def generate_memorable_password(
+    replacement_count=MEMORABLE_MAX_REPLACEMENTS,
+    symbol_alphabet=MEMORABLE_SYMBOLS,
+):
+    """Generate two capitalized words with configurable substitutions."""
+    randomizer = secrets.SystemRandom()
+    words = list(randomizer.choice(MEMORABLE_WORD_PAIRS))
+    replaceable_positions = [
+        (word_index, character_index)
+        for word_index, word in enumerate(words)
+        for character_index, character in enumerate(word)
+        if character_index != 0 and character in MEMORABLE_SUBSTITUTIONS
+    ]
+    for word_index, character_index in randomizer.sample(
+        replaceable_positions,
+        replacement_count,
+    ):
+        word = words[word_index]
+        words[word_index] = (
+            word[:character_index]
+            + MEMORABLE_SUBSTITUTIONS[word[character_index]]
+            + word[character_index + 1:]
+        )
+    words = [word.capitalize() for word in words]
+    symbols = [
+        randomizer.choice(symbol_alphabet)
+        for _ in range(MEMORABLE_SYMBOL_COUNT)
+    ]
+    return (
+        f"{words[0]}{symbols[0]}"
+        f"{words[1]}{symbols[1]}"
+    )
+
+
+def memorable_password_entropy(
+    replacement_count=MEMORABLE_MAX_REPLACEMENTS,
+    symbol_alphabet=MEMORABLE_SYMBOLS,
+):
+    """Estimate entropy from word, substitution-position, and symbol choices."""
+    pair_count = len(MEMORABLE_WORD_PAIRS)
+    word_choice_entropy = math.log2(pair_count)
+    substitution_position_entropy = 0.0
+
+    for first_word, second_word in MEMORABLE_WORD_PAIRS:
+        first_word_positions = sum(
+            character in MEMORABLE_SUBSTITUTIONS
+            for character in first_word[1:]
+        )
+        second_word_positions = sum(
+            character in MEMORABLE_SUBSTITUTIONS
+            for character in second_word[1:]
+        )
+        substitution_position_entropy += math.log2(
+            math.comb(
+                first_word_positions + second_word_positions,
+                replacement_count,
+            )
+        )
+
+    substitution_position_entropy /= pair_count
+    symbol_entropy = MEMORABLE_SYMBOL_COUNT * math.log2(len(symbol_alphabet))
+    return word_choice_entropy + substitution_position_entropy + symbol_entropy
+
+
 def estimate_password_entropy(password):
     """Estimate entropy from character classes; this does not detect patterns."""
     character_pool_size = 0
@@ -129,61 +245,293 @@ def estimate_password_entropy(password):
     return len(password) * math.log2(character_pool_size)
 
 
-def report_entropy(entropy_bits, estimate_type):
-    print(
-        f"Entropy estimate ({estimate_type}): {entropy_bits:.1f} bits"
+def enhance_password(password):
+    """Keep 75% of the original prefix and add random characters to reach 80 bits."""
+    randomizer = secrets.SystemRandom()
+    preserved_length = math.ceil(len(password) * 0.75)
+    preserved_password = password[:preserved_length]
+    added_characters = []
+    character_classes = (
+        string.ascii_lowercase,
+        string.ascii_uppercase,
+        string.digits,
+        string.punctuation,
     )
+
+    for character_class in character_classes:
+        if not any(char in character_class for char in preserved_password):
+            added_characters.append(randomizer.choice(character_class))
+
+    while True:
+        candidate = preserved_password + "".join(added_characters)
+        if estimate_password_entropy(candidate) >= TARGET_ENTROPY_BITS:
+            break
+        added_characters.append(randomizer.choice(GENERATED_CHARACTERS))
+
+    randomizer.shuffle(added_characters)
+    return preserved_password + "".join(added_characters)
+
+
+def entropy_strength_percentage(entropy_bits, target_bits=TARGET_ENTROPY_BITS):
+    return min(entropy_bits / target_bits * 100, 100)
+
+
+def should_offer_password_enhancement(entropy_bits):
+    return entropy_bits < TARGET_ENTROPY_BITS
+
+
+def password_audit_report(
+    password,
+    entropy_bits,
+    estimate_type,
+    target_bits=TARGET_ENTROPY_BITS,
+):
+    report = [f"Entropy estimate ({estimate_type}): {entropy_bits:.1f} bits"]
     if estimate_type == "character-set estimate":
-        print(
+        report.append(
             "Note: This estimate does not account for predictable patterns "
             "or breached passwords."
         )
 
+    if len(password) >= MIN_PASSWORD_LENGTH:
+        report.append("PASS: Length requirement met")
+    else:
+        report.append("FAIL: Password must be at least 12 characters")
 
-print("Password Strength and Policy Auditor")
+    if any(char.isupper() for char in password):
+        report.append("PASS: Contains uppercase letter")
+    else:
+        report.append("FAIL: Missing uppercase letter")
 
-choice = input("Choose an option: [1] Check a password [2] Generate a password: ")
-if choice == "1":
-    password = input("Enter a password: ")
-    entropy_bits = estimate_password_entropy(password)
-    estimate_type = "character-set estimate (length × log₂(pool size))"
-elif choice == "2":
-    password = generate_password()
-    entropy_bits = generated_password_entropy()
-    estimate_type = "passphrase generation choices"
-    print(f"Generated password: {password}")
-else:
-    print("Invalid option. Choose 1 or 2.")
-    raise SystemExit(1)
+    if any(char.islower() for char in password):
+        report.append("PASS: Contains lowercase letter")
+    else:
+        report.append("FAIL: Missing lowercase letter")
 
-report_entropy(entropy_bits, estimate_type)
+    if any(char.isdigit() for char in password):
+        report.append("PASS: Contains number")
+    else:
+        report.append("FAIL: Missing number")
 
-# Length Check
-if len(password) >= MIN_PASSWORD_LENGTH:
-    print("✅ Length requirement met")
-else:
-    print("❌ Password must be at least 12 characters")
+    if entropy_bits >= target_bits:
+        report.append(
+            f"PASS: Strength requirement met "
+            f"({target_bits}-bit entropy target)"
+        )
+    else:
+        report.append(f"FAIL: Strength below target ({target_bits} bits)")
+    return "\n".join(report)
 
-# Uppercase Check
-if any(char.isupper() for char in password):
-    print("✅ Contains uppercase letter")
-else:
-    print("❌ Missing uppercase letter")
 
-# Lowercase Check
-if any(char.islower() for char in password):
-    print("✅ Contains lowercase letter")
-else:
-    print("❌ Missing lowercase letter")
+def main():
+    root = tk.Tk()
+    root.title("Password Auditor")
+    root.geometry("560x480")
+    root.minsize(480, 420)
 
-# Number Check
-if any(char.isdigit() for char in password):
-    print("✅ Contains number")
-else:
-    print("❌ Missing number")
+    content = ttk.Frame(root, padding=24)
+    content.pack(fill="both", expand=True)
 
-# Entropy Strength Check
-if entropy_bits >= TARGET_ENTROPY_BITS:
-    print(f"✅ Strength requirement met ({TARGET_ENTROPY_BITS}-bit entropy target)")
-else:
-    print(f"❌ Strength below target ({TARGET_ENTROPY_BITS} bits)")
+    ttk.Label(
+        content,
+        text="Password Auditor",
+        font=("TkDefaultFont", 20, "bold"),
+    ).pack(pady=(0, 12))
+    ttk.Label(
+        content,
+        text="Choose how you would like to check your password:",
+    ).pack(pady=(0, 14))
+
+    choices = ttk.Frame(content)
+    choices.pack(fill="x", pady=(0, 18))
+
+    memorable_options_frame = ttk.LabelFrame(
+        content,
+        text="Memorable password style",
+        padding=8,
+    )
+    ttk.Label(
+        memorable_options_frame,
+        text="More random changes increase strength but are harder to remember.",
+    ).pack(anchor="w", pady=(0, 6))
+
+    password_var = tk.StringVar()
+    audited_password_var = tk.StringVar()
+    generated_var = tk.StringVar()
+    strength_var = tk.StringVar()
+    report_var = tk.StringVar()
+
+    input_frame = ttk.Frame(content)
+    ttk.Label(input_frame, text="Enter your password:").pack(anchor="w")
+    password_entry = ttk.Entry(input_frame, textvariable=password_var, show="*")
+    password_entry.pack(fill="x", pady=(6, 10))
+
+    output_frame = ttk.Frame(content)
+    ttk.Label(
+        output_frame,
+        textvariable=generated_var,
+        font=("TkDefaultFont", 12, "bold"),
+        wraplength=500,
+    ).pack(anchor="w", pady=(0, 10))
+    ttk.Label(
+        output_frame,
+        textvariable=strength_var,
+        font=("TkDefaultFont", 11, "bold"),
+    ).pack(anchor="w")
+    strength_bar = ttk.Progressbar(
+        output_frame,
+        maximum=100,
+        mode="determinate",
+    )
+    strength_bar.pack(fill="x", pady=(4, 12))
+    ttk.Label(
+        output_frame,
+        text="Password checks",
+        font=("TkDefaultFont", 10, "bold"),
+    ).pack(anchor="w", pady=(0, 4))
+    ttk.Label(
+        output_frame,
+        textvariable=report_var,
+        justify="left",
+        wraplength=500,
+    ).pack(anchor="w")
+
+    def show_audit_result(password, entropy_bits, estimate_type, target_bits):
+        audited_password_var.set(password)
+        strength_percentage = entropy_strength_percentage(
+            entropy_bits,
+            target_bits,
+        )
+        strength_var.set(
+            f"Strength: {strength_percentage:.1f}% of the "
+            f"{target_bits}-bit target ({entropy_bits:.1f} bits)"
+        )
+        strength_bar["value"] = strength_percentage
+        report_var.set(
+            password_audit_report(
+                password,
+                entropy_bits,
+                estimate_type,
+                target_bits,
+            )
+        )
+        if should_offer_password_enhancement(entropy_bits):
+            enhance_button.pack(anchor="w", pady=(10, 0))
+        else:
+            enhance_button.pack_forget()
+        output_frame.pack(fill="x", anchor="w")
+
+    def show_generated_password():
+        memorable_options_frame.pack_forget()
+        input_frame.pack_forget()
+        password_var.set("")
+        password = generate_password()
+        generated_var.set(f"Generated password: {password}")
+        show_audit_result(
+            password,
+            generated_password_entropy(),
+            "passphrase generation choices",
+            STRONG_PASSWORD_TARGET_ENTROPY_BITS,
+        )
+
+    def show_enhanced_password():
+        memorable_options_frame.pack_forget()
+        input_frame.pack_forget()
+        password_var.set("")
+        password = enhance_password(audited_password_var.get())
+        generated_var.set(f"Enhanced password: {password}")
+        show_audit_result(
+            password,
+            estimate_password_entropy(password),
+            "enhanced character-set estimate",
+            TARGET_ENTROPY_BITS,
+        )
+
+    def show_memorable_options():
+        input_frame.pack_forget()
+        output_frame.pack_forget()
+        password_var.set("")
+        generated_var.set("")
+        strength_var.set("")
+        strength_bar["value"] = 0
+        report_var.set("")
+        memorable_options_frame.pack(fill="x", pady=(0, 12))
+
+    def show_memorable_password(profile_name, replacement_count, symbol_alphabet):
+        input_frame.pack_forget()
+        password_var.set("")
+        password = generate_memorable_password(
+            replacement_count,
+            symbol_alphabet,
+        )
+        generated_var.set(f"{profile_name}: {password}")
+        show_audit_result(
+            password,
+            memorable_password_entropy(
+                replacement_count,
+                symbol_alphabet,
+            ),
+            f"{profile_name.lower()} generation choices",
+            MEMORABLE_TARGET_ENTROPY_BITS,
+        )
+
+    def show_password_entry():
+        memorable_options_frame.pack_forget()
+        generated_var.set("")
+        strength_var.set("")
+        strength_bar["value"] = 0
+        report_var.set("")
+        output_frame.pack_forget()
+        input_frame.pack(fill="x", pady=(0, 12))
+        password_entry.focus_set()
+
+    def audit_entered_password():
+        password = password_var.get()
+        entropy_bits = estimate_password_entropy(password)
+        show_audit_result(
+            password,
+            entropy_bits,
+            "character-set estimate",
+            TARGET_ENTROPY_BITS,
+        )
+
+    ttk.Button(
+        choices,
+        text="Strongest password",
+        command=show_generated_password,
+    ).pack(side="left", expand=True, fill="x", padx=(0, 4))
+    ttk.Button(
+        choices,
+        text="Memorable password",
+        command=show_memorable_options,
+    ).pack(side="left", expand=True, fill="x", padx=4)
+    ttk.Button(
+        choices,
+        text="Enter my own",
+        command=show_password_entry,
+    ).pack(side="left", expand=True, fill="x", padx=(4, 0))
+    ttk.Button(
+        input_frame,
+        text="Audit Password",
+        command=audit_entered_password,
+    ).pack(anchor="w")
+    enhance_button = ttk.Button(
+        output_frame,
+        text="Enhance password (keep 75%; 80-bit target)",
+        command=show_enhanced_password,
+    )
+
+    for profile_name, replacement_count, symbol_alphabet in MEMORABLE_PROFILES:
+        ttk.Button(
+            memorable_options_frame,
+            text=profile_name,
+            command=lambda name=profile_name, count=replacement_count, alphabet=symbol_alphabet: (
+                show_memorable_password(name, count, alphabet)
+            ),
+        ).pack(fill="x", pady=2)
+
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
